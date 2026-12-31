@@ -222,5 +222,53 @@ class AntigravityWidgetUnitTest {
             TileLaunchTarget.OpenUrl("https://antigravity.google.com/r/workstation"),
             target
         )
+
+        val staleHeader = InstanceResolver.buildHeader(
+            storedSelectionId = resolved.first().id,
+            instances = resolved,
+            configs = listOf(cfg)
+        )
+        assertEquals("Timed out", staleHeader.subtitle)
+    }
+
+    @Test
+    fun `header displays active runs, quota, and no-bridge hint clearly`() {
+        val now = 1_767_117_600_000L
+        val bridgeCfg = InstanceConfig(
+            id = "cfg-1",
+            name = "BlackMamba",
+            bridgeUrl = "http://100.64.0.1:8765/status"
+        )
+        val manualCfg = InstanceConfig(
+            id = "cfg-2",
+            name = "Vox-link",
+            newRunUrl = "https://antigravity.google.com"
+        )
+        val state = StoreState(
+            configs = listOf(bridgeCfg, manualCfg),
+            bridgeCache = mapOf(
+                bridgeCfg.id to BridgeFetchCache(
+                    fetchedAtEpochMs = now - 5_000L,
+                    discoveredInstances = listOf(
+                        BridgeInstanceDto(
+                            id = "daemon",
+                            name = "BlackMamba",
+                            online = true,
+                            activeRuns = 2,
+                            quotaRemainingPct = 76
+                        )
+                    )
+                )
+            )
+        )
+        val resolved = InstanceResolver.resolveInstances(state, nowEpochMs = now)
+
+        val activeHeader = InstanceResolver.buildHeader("cfg-1::daemon", resolved, state.configs)
+        assertEquals("2 running · 76%", activeHeader.subtitle)
+        assertEquals(2, activeHeader.activeRunsCount)
+
+        val manualHeader = InstanceResolver.buildHeader("cfg-2", resolved, state.configs)
+        assertEquals("No bridge URL", manualHeader.subtitle)
+        assertEquals(HealthState.OFFLINE, manualHeader.health)
     }
 }

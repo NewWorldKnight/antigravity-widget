@@ -127,7 +127,7 @@ class InstancePickerActivity : ComponentActivity() {
                                 isRefreshing = true
                                 runCatching {
                                     app.repository.refreshAllBridges()
-                                    AntigravityWidget().updateAll(applicationContext)
+                                    WidgetSelectionStore.touchAllWidgets(applicationContext)
                                 }
                                 isRefreshing = false
                             }

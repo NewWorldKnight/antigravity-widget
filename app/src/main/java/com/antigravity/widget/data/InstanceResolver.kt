@@ -200,53 +200,111 @@ object InstanceResolver {
 
     data class HeaderPresentation(
         val label: String,
+        val subtitle: String?,
         val health: HealthState,
+        val activeRunsCount: Int,
         val needsAttentionCount: Int,
         val isAllMode: Boolean,
+        val hasBridge: Boolean,
         val activeInstance: ResolvedInstance?
     )
 
     fun buildHeader(
         storedSelectionId: String?,
-        instances: List<ResolvedInstance>
+        instances: List<ResolvedInstance>,
+        configs: List<InstanceConfig> = emptyList()
     ): HeaderPresentation {
         if (instances.isEmpty()) {
             return HeaderPresentation(
                 label = "Add instance",
+                subtitle = "Tap to configure",
                 health = HealthState.OFFLINE,
+                activeRunsCount = 0,
                 needsAttentionCount = 0,
                 isAllMode = true,
+                hasBridge = false,
                 activeInstance = null
             )
         }
 
+        val configsById = configs.associateBy { it.id }
         val normalized = normalizeSelection(storedSelectionId, instances)
         if (normalized == INSTANCE_ID_ALL) {
             val onlineCount = instances.count { it.health == HealthState.ONLINE }
             val hasStale = instances.any { it.health == HealthState.STALE_OR_ERROR }
+            val totalActive = instances.sumOf { it.activeRuns }
             val totalNeeds = instances.sumOf { it.needsAttention }
+            val anyBridge = configs.any { it.bridgeUrl.isNotBlank() } ||
+                instances.any { it.isDiscovered || it.lastError != null }
             val health = when {
                 onlineCount > 0 && !hasStale -> HealthState.ONLINE
                 hasStale -> HealthState.STALE_OR_ERROR
                 else -> HealthState.OFFLINE
             }
+            val firstError = instances.firstNotNullOfOrNull { it.lastError?.takeIf { e -> e.isNotBlank() } }
+            val subtitle = when {
+                totalActive > 0 -> "$totalActive running"
+                hasStale && firstError != null -> compactError(firstError)
+                hasStale -> "Stale"
+                !anyBridge -> "No bridge URL"
+                else -> null
+            }
             return HeaderPresentation(
                 label = "All ($onlineCount/${instances.size})",
+                subtitle = subtitle,
                 health = health,
+                activeRunsCount = totalActive,
                 needsAttentionCount = totalNeeds,
                 isAllMode = true,
+                hasBridge = anyBridge,
                 activeInstance = null
             )
         }
 
         val active = instances.first { it.id == normalized }
+        val cfgHasBridge = configsById[active.sourceConfigId]?.bridgeUrl?.isNotBlank()
+            ?: (active.isDiscovered || active.lastError != null)
+
+        val subtitle = when {
+            active.health == HealthState.ONLINE -> {
+                val parts = buildList {
+                    if (active.activeRuns > 0) add("${active.activeRuns} running")
+                    active.quotaRemainingPct?.let { add("$it%") }
+                }
+                parts.joinToString(" · ").ifBlank { "Online" }
+            }
+            active.health == HealthState.STALE_OR_ERROR -> {
+                active.lastError?.takeIf { it.isNotBlank() }?.let { compactError(it) } ?: "Stale"
+            }
+            !cfgHasBridge -> "No bridge URL"
+            else -> "Offline"
+        }
+
         return HeaderPresentation(
             label = active.name,
+            subtitle = subtitle,
             health = active.health,
+            activeRunsCount = active.activeRuns,
             needsAttentionCount = active.needsAttention,
             isAllMode = false,
+            hasBridge = cfgHasBridge,
             activeInstance = active
         )
+    }
+
+    private fun compactError(raw: String): String {
+        val lower = raw.lowercase()
+        return when {
+            "401" in lower || "unauthorized" in lower -> "Auth 401"
+            "403" in lower -> "Forbidden 403"
+            "404" in lower -> "HTTP 404"
+            "timeout" in lower || "timed out" in lower -> "Timed out"
+            "failed to connect" in lower || "econnrefused" in lower || "refused" in lower -> "Refused"
+            "unable to resolve" in lower || "unknownhost" in lower -> "Host not found"
+            "malformed json" in lower -> "Bad JSON"
+            "invalid bridge url" in lower -> "Invalid URL"
+            else -> raw.take(18)
+        }
     }
 
     fun resolveTileLaunch(

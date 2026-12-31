@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
@@ -19,6 +21,7 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.appWidgetBackground
@@ -54,21 +57,40 @@ import com.antigravity.widget.worker.WidgetWorkScheduler
 
 class AntigravityWidget : GlanceAppWidget() {
 
+    override val sizeMode: SizeMode = SizeMode.Exact
+
     override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val app = context.applicationContext as? AntigravityApplication
-        val storeState = app?.repository?.getState() ?: StoreState()
+        val initialStoreState = app?.repository?.getState() ?: StoreState()
         val appWidgetId = runCatching {
             GlanceAppWidgetManager(context).getAppWidgetId(id)
         }.getOrDefault(-1)
 
-        val resolvedInstances = InstanceResolver.resolveInstances(storeState)
-
         provideContent {
+            val storeState by (app?.repository?.stateFlow?.collectAsState(initial = initialStoreState)
+                ?: androidx.compose.runtime.remember {
+                    androidx.compose.runtime.mutableStateOf(initialStoreState)
+                })
             val prefs = currentState<Preferences>()
             val storedSelectionId = prefs[WidgetStateKeys.SELECTED_INSTANCE_ID]
-            val header = InstanceResolver.buildHeader(storedSelectionId, resolvedInstances)
+            val isRefreshing = prefs[WidgetStateKeys.IS_REFRESHING] ?: false
+            // Read last refresh timestamp so explicit touches always recompose fresh staleness state.
+            val renderNow = maxOf(
+                System.currentTimeMillis(),
+                prefs[WidgetStateKeys.LAST_REFRESH_EPOCH_MS] ?: 0L
+            )
+
+            val resolvedInstances = InstanceResolver.resolveInstances(
+                state = storeState,
+                nowEpochMs = renderNow
+            )
+            val header = InstanceResolver.buildHeader(
+                storedSelectionId = storedSelectionId,
+                instances = resolvedInstances,
+                configs = storeState.configs
+            )
             val useDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 !storeState.settings.forceDarkTheme
 
@@ -78,10 +100,12 @@ class AntigravityWidget : GlanceAppWidget() {
                         context = context,
                         appWidgetId = appWidgetId,
                         header = header,
+                        isRefreshing = isRefreshing,
                         outerBg = GlanceTheme.colors.widgetBackground,
                         pillBg = GlanceTheme.colors.secondaryContainer,
                         tileBg = GlanceTheme.colors.surfaceVariant,
                         pillFg = GlanceTheme.colors.onSecondaryContainer,
+                        pillMutedFg = GlanceTheme.colors.onSecondaryContainer,
                         tileFg = GlanceTheme.colors.onSurface
                     )
                 }
@@ -91,10 +115,12 @@ class AntigravityWidget : GlanceAppWidget() {
                         context = context,
                         appWidgetId = appWidgetId,
                         header = header,
+                        isRefreshing = isRefreshing,
                         outerBg = ColorProvider(AntigravityPalette.OuterContainerDark),
                         pillBg = ColorProvider(AntigravityPalette.TopPillDark),
                         tileBg = ColorProvider(AntigravityPalette.ActionTileDark),
                         pillFg = ColorProvider(AntigravityPalette.ForegroundDark),
+                        pillMutedFg = ColorProvider(AntigravityPalette.MutedForegroundDark),
                         tileFg = ColorProvider(AntigravityPalette.ForegroundDark)
                     )
                 }
@@ -108,10 +134,12 @@ private fun AntigravityWidgetContent(
     context: Context,
     appWidgetId: Int,
     header: InstanceResolver.HeaderPresentation,
+    isRefreshing: Boolean,
     outerBg: ColorProvider,
     pillBg: ColorProvider,
     tileBg: ColorProvider,
     pillFg: ColorProvider,
+    pillMutedFg: ColorProvider,
     tileFg: ColorProvider
 ) {
     val pickerIntent = Intent(context, InstancePickerActivity::class.java).apply {
@@ -120,19 +148,21 @@ private fun AntigravityWidgetContent(
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
 
+    val effectiveSubtitle = if (isRefreshing) "Refreshing…" else header.subtitle
+
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
             .appWidgetBackground()
             .background(outerBg)
-            .cornerRadius(28.dp)
-            .padding(10.dp)
+            .cornerRadius(34.dp)
+            .padding(12.dp)
     ) {
-        // Top row: full-width stadium pill (instance switcher + status + refresh)
+        // Top row: full-width stadium pill aligned with Gemini's top pill height
         Row(
             modifier = GlanceModifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(54.dp)
                 .background(pillBg)
                 .cornerRadius(999.dp)
                 .padding(horizontal = 4.dp),
@@ -159,8 +189,8 @@ private fun AntigravityWidgetContent(
                 )
             }
 
-            // Center tappable instance picker trigger
-            Row(
+            // Center tappable instance picker trigger + live status subtitle
+            Column(
                 modifier = GlanceModifier
                     .defaultWeight()
                     .fillMaxHeight()
@@ -170,31 +200,58 @@ private fun AntigravityWidgetContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Image(
-                    provider = ImageProvider(R.drawable.ic_status_dot),
-                    contentDescription = null,
-                    modifier = GlanceModifier.size(7.dp),
-                    colorFilter = ColorFilter.tint(
-                        ColorProvider(AntigravityPalette.statusDotColor(header.health))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Image(
+                        provider = ImageProvider(R.drawable.ic_status_dot),
+                        contentDescription = null,
+                        modifier = GlanceModifier.size(7.dp),
+                        colorFilter = ColorFilter.tint(
+                            ColorProvider(
+                                if (isRefreshing) {
+                                    AntigravityPalette.StatusStale
+                                } else {
+                                    AntigravityPalette.statusDotColor(header.health)
+                                }
+                            )
+                        )
                     )
-                )
-                Spacer(modifier = GlanceModifier.width(5.dp))
-                Text(
-                    text = header.label,
-                    maxLines = 1,
-                    style = TextStyle(
-                        color = pillFg,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
+                    Spacer(modifier = GlanceModifier.width(5.dp))
+                    Text(
+                        text = header.label,
+                        maxLines = 1,
+                        style = TextStyle(
+                            color = pillFg,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     )
-                )
-                Spacer(modifier = GlanceModifier.width(2.dp))
-                Image(
-                    provider = ImageProvider(R.drawable.ic_caret_down),
-                    contentDescription = context.getString(R.string.cd_pick_instance),
-                    modifier = GlanceModifier.size(12.dp),
-                    colorFilter = ColorFilter.tint(pillFg)
-                )
+                    Spacer(modifier = GlanceModifier.width(2.dp))
+                    Image(
+                        provider = ImageProvider(R.drawable.ic_caret_down),
+                        contentDescription = context.getString(R.string.cd_pick_instance),
+                        modifier = GlanceModifier.size(12.dp),
+                        colorFilter = ColorFilter.tint(pillFg)
+                    )
+                }
+
+                if (!effectiveSubtitle.isNullOrBlank()) {
+                    Text(
+                        text = effectiveSubtitle,
+                        maxLines = 1,
+                        style = TextStyle(
+                            color = if (header.activeRunsCount > 0 && !isRefreshing) {
+                                ColorProvider(AntigravityPalette.StatusOnline)
+                            } else {
+                                pillMutedFg
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Normal
+                        )
+                    )
+                }
             }
 
             // Next instance chevron
@@ -243,7 +300,7 @@ private fun AntigravityWidgetContent(
             // Manual refresh button
             Box(
                 modifier = GlanceModifier
-                    .width(26.dp)
+                    .width(28.dp)
                     .fillMaxHeight()
                     .cornerRadius(999.dp)
                     .clickable(actionRunCallback<RefreshStatusAction>()),
@@ -253,12 +310,14 @@ private fun AntigravityWidgetContent(
                     provider = ImageProvider(R.drawable.ic_refresh),
                     contentDescription = context.getString(R.string.cd_refresh),
                     modifier = GlanceModifier.size(17.dp),
-                    colorFilter = ColorFilter.tint(pillFg)
+                    colorFilter = ColorFilter.tint(
+                        if (isRefreshing) ColorProvider(AntigravityPalette.StatusStale) else pillFg
+                    )
                 )
             }
         }
 
-        Spacer(modifier = GlanceModifier.height(8.dp))
+        Spacer(modifier = GlanceModifier.height(10.dp))
 
         // Bottom row: 3 equal-width rounded action tiles
         Row(
@@ -331,7 +390,7 @@ private fun WidgetActionTile(
     Column(
         modifier = modifier
             .background(tileBg)
-            .cornerRadius(18.dp)
+            .cornerRadius(20.dp)
             .clickable(actionStartActivity(onClickIntent))
             .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -81,7 +81,7 @@ import com.antigravity.widget.data.InstanceResolver
 import com.antigravity.widget.data.StoreState
 import com.antigravity.widget.network.BridgeFetchResult
 import com.antigravity.widget.widget.AntigravityPalette
-import com.antigravity.widget.widget.AntigravityWidget
+import com.antigravity.widget.widget.WidgetSelectionStore
 import com.antigravity.widget.worker.WidgetWorkScheduler
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -127,7 +127,7 @@ class SettingsActivity : ComponentActivity() {
                     if (fetchBridges) {
                         runCatching { app.repository.refreshAllBridges() }
                     }
-                    runCatching { AntigravityWidget().updateAll(applicationContext) }
+                    runCatching { WidgetSelectionStore.touchAllWidgets(applicationContext) }
                 }
             }
 
@@ -143,7 +143,7 @@ class SettingsActivity : ComponentActivity() {
                                 isRefreshingAll = true
                                 runCatching {
                                     app.repository.refreshAllBridges()
-                                    AntigravityWidget().updateAll(applicationContext)
+                                    WidgetSelectionStore.touchAllWidgets(applicationContext)
                                 }
                                 isRefreshingAll = false
                             }
@@ -165,13 +165,13 @@ class SettingsActivity : ComponentActivity() {
                         scope.launch {
                             app.repository.deleteInstance(cfg.id)
                             testStatuses.remove(cfg.id)
-                            AntigravityWidget().updateAll(applicationContext)
+                            WidgetSelectionStore.touchAllWidgets(applicationContext)
                         }
                     },
                     onMoveInstance = { cfg, delta ->
                         scope.launch {
                             app.repository.moveInstance(cfg.id, delta)
-                            AntigravityWidget().updateAll(applicationContext)
+                            WidgetSelectionStore.touchAllWidgets(applicationContext)
                         }
                     },
                     onTestInstance = { cfg ->
@@ -184,7 +184,7 @@ class SettingsActivity : ComponentActivity() {
                                 testStatuses[cfg.id] = formatTestResult(result)
                                 if (result is BridgeFetchResult.Success) {
                                     app.repository.refreshAllBridges()
-                                    AntigravityWidget().updateAll(applicationContext)
+                                    WidgetSelectionStore.touchAllWidgets(applicationContext)
                                 }
                             }
                         }
@@ -192,14 +192,14 @@ class SettingsActivity : ComponentActivity() {
                     onUpdateSettings = { updater ->
                         scope.launch {
                             app.repository.updateSettings(updater)
-                            AntigravityWidget().updateAll(applicationContext)
+                            WidgetSelectionStore.touchAllWidgets(applicationContext)
                         }
                     },
                     onFinishWidgetConfig = {
                         scope.launch {
                             WidgetWorkScheduler.ensurePeriodicRefresh(applicationContext)
                             WidgetWorkScheduler.enqueueImmediateRefresh(applicationContext)
-                            runCatching { AntigravityWidget().updateAll(applicationContext) }
+                            runCatching { WidgetSelectionStore.touchAllWidgets(applicationContext) }
                             setResult(
                                 RESULT_OK,
                                 Intent().putExtra(
