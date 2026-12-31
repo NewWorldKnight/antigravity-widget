@@ -33,7 +33,7 @@ object PhoneNotificationClassifier {
         "com.microsoft.emmx"
     )
 
-    private val ATTENTION_KEYWORDS = listOf(
+    private val EXPLICIT_PROMPT_KEYWORDS = listOf(
         "needs your",
         "needs input",
         "needs attention",
@@ -43,12 +43,16 @@ object PhoneNotificationClassifier {
         "permission",
         "waiting for you",
         "waiting on you",
-        "action required",
+        "action required"
+    )
+
+    private val ATTENTION_KEYWORDS = EXPLICIT_PROMPT_KEYWORDS + listOf(
         "question",
-        "review",
         "failed",
-        "error",
-        "blocked"
+        "blocked",
+        "finished",
+        "completed",
+        "ready"
     )
 
     private val RUNNING_KEYWORDS = listOf(
@@ -63,7 +67,11 @@ object PhoneNotificationClassifier {
         "streaming",
         "searching",
         "compiling",
-        "testing"
+        "testing",
+        "processing",
+        "sleeping",
+        "busy",
+        "starting"
     )
 
     fun isMatchingNotification(
@@ -107,12 +115,18 @@ object PhoneNotificationClassifier {
 
         val items = matched.map { n ->
             val combined = "${n.title} ${n.text}".lowercase()
+            val explicitPrompt = EXPLICIT_PROMPT_KEYWORDS.any { it in combined }
             val matchesAttention = ATTENTION_KEYWORDS.any { it in combined }
-            val matchesRunning = n.isOngoing || n.hasProgress ||
+            val hasRunningSignal = n.isOngoing || n.hasProgress ||
                 RUNNING_KEYWORDS.any { it in combined }
 
-            val isActiveRun = matchesRunning && !matchesAttention
-            val needsAttention = matchesAttention || !isActiveRun
+            val isActiveRun = when {
+                explicitPrompt -> false
+                n.isOngoing || n.hasProgress -> true
+                hasRunningSignal && !matchesAttention -> true
+                else -> false
+            }
+            val needsAttention = !isActiveRun || explicitPrompt
 
             PhoneNotificationItem(
                 key = n.key,

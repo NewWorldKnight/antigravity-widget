@@ -149,11 +149,18 @@ class InstancePickerActivity : ComponentActivity() {
                     },
                     onOpenPhoneNotification = {
                         val opened = com.antigravity.widget.monitor.AntigravityNotificationListener
-                            .launchMatchedNotification(storeState.phoneMonitor, preferNeedsAttention = true)
+                            .launchMatchedNotification(
+                                context = this@InstancePickerActivity,
+                                snapshot = storeState.phoneMonitor,
+                                preferNeedsAttention = true
+                            )
                         if (!opened) {
+                            val fallbackPkg = com.antigravity.widget.monitor.AntigravityNotificationListener
+                                .firstMatchedPackage(storeState.phoneMonitor)
+                                ?: storeState.settings.antigravityPackageName
                             LaunchHelper.openAppOrFallback(
                                 context = this@InstancePickerActivity,
-                                packageName = storeState.settings.antigravityPackageName,
+                                packageName = fallbackPkg,
                                 fallbackUrl = storeState.settings.fallbackWebUrl
                             )
                         }

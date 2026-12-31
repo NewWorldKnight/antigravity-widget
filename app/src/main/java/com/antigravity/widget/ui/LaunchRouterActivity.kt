@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -28,6 +29,7 @@ class LaunchRouterActivity : Activity() {
         val actionType = intent.getStringExtra(EXTRA_ACTION_TYPE) ?: InstanceResolver.ACTION_APP
 
         scope.launch {
+            var launchedExternalPendingIntent = false
             try {
                 val app = applicationContext as? AntigravityApplication
                 if (app == null) {
@@ -50,6 +52,9 @@ class LaunchRouterActivity : Activity() {
                     settings = storeState.settings
                 )
 
+                val matchedNotifPkg = com.antigravity.widget.monitor.AntigravityNotificationListener
+                    .firstMatchedPackage(storeState.phoneMonitor)
+
                 when (target) {
                     is TileLaunchTarget.OpenUrl -> {
                         LaunchHelper.openUrl(this@LaunchRouterActivity, target.url)
@@ -58,7 +63,7 @@ class LaunchRouterActivity : Activity() {
                     is TileLaunchTarget.OpenAppOrUrl -> {
                         LaunchHelper.openAppOrFallback(
                             context = this@LaunchRouterActivity,
-                            packageName = target.packageName,
+                            packageName = target.packageName.ifBlank { matchedNotifPkg.orEmpty() },
                             fallbackUrl = target.fallbackUrl
                         )
                     }
@@ -66,13 +71,17 @@ class LaunchRouterActivity : Activity() {
                     is TileLaunchTarget.OpenPhoneNotificationOrApp -> {
                         val launchedNotif = com.antigravity.widget.monitor.AntigravityNotificationListener
                             .launchMatchedNotification(
+                                context = this@LaunchRouterActivity,
                                 snapshot = storeState.phoneMonitor,
                                 preferNeedsAttention = target.preferNeedsAttention
                             )
-                        if (!launchedNotif) {
+                        if (launchedNotif) {
+                            launchedExternalPendingIntent = true
+                        } else {
                             LaunchHelper.openAppOrFallback(
                                 context = this@LaunchRouterActivity,
-                                packageName = target.packageName,
+                                packageName = matchedNotifPkg?.ifBlank { target.packageName }
+                                    ?: target.packageName,
                                 fallbackUrl = target.fallbackUrl
                             )
                         }
@@ -103,6 +112,11 @@ class LaunchRouterActivity : Activity() {
                     }
                 }
             } finally {
+                if (launchedExternalPendingIntent) {
+                    // Keep this trampoline Activity alive briefly so Android 14/15 AMS sees it in
+                    // the foreground while dispatching the external notification PendingIntent.
+                    delay(180L)
+                }
                 finish()
                 @Suppress("DEPRECATION")
                 overridePendingTransition(0, 0)

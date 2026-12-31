@@ -1,10 +1,12 @@
 package com.antigravity.widget.monitor
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -209,8 +211,10 @@ class AntigravityNotificationListener : NotificationListenerService() {
         /**
          * Attempts to launch the live PendingIntent of the highest-priority matched
          * Antigravity notification (preferring needs-attention alerts when requested).
+         * Uses Android 14+ ActivityOptions BAL opt-in so targetSdk 35 does not silently drop it.
          */
         fun launchMatchedNotification(
+            context: Context,
             snapshot: PhoneMonitorSnapshot,
             preferNeedsAttention: Boolean
         ): Boolean {
@@ -226,13 +230,33 @@ class AntigravityNotificationListener : NotificationListenerService() {
 
             for (item in ordered) {
                 val pi = liveIntents[item.key] ?: continue
+                // Skip non-Activity PendingIntents (broadcast/service trampolines) which Android 12+
+                // blocks from launching UI, so caller falls back cleanly to opening the app directly.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !pi.isActivity) {
+                    continue
+                }
                 val sent = runCatching {
-                    pi.send()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        val options = ActivityOptions.makeBasic().apply {
+                            setPendingIntentBackgroundActivityStartMode(
+                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                            )
+                        }
+                        pi.send(context, 0, null, null, null, null, options.toBundle())
+                    } else {
+                        pi.send()
+                    }
                     true
                 }.getOrDefault(false)
                 if (sent) return true
             }
             return false
+        }
+
+        fun firstMatchedPackage(snapshot: PhoneMonitorSnapshot): String? {
+            return snapshot.items
+                .firstOrNull { it.packageName.isNotBlank() }
+                ?.packageName
         }
     }
 }
