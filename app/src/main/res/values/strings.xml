@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Antigravity Widget</string>
+    <string name="widget_name">Antigravity</string>
+    <string name="widget_description">Quickly monitor and switch Antigravity instances, launch runs, and check alerts.</string>
+    <string name="tile_new">New</string>
+    <string name="tile_needs">Needs</string>
+    <string name="tile_app">App</string>
+    <string name="cd_prev_instance">Previous instance</string>
+    <string name="cd_next_instance">Next instance</string>
+    <string name="cd_refresh">Refresh status</string>
+    <string name="cd_pick_instance">Select instance</string>
+</resources>

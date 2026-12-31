@@ -1,0 +1,24 @@
+[Unit]
+Description=Antigravity Widget Status Bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Create ~/.config/antigravity-bridge.env to configure bind address, port, and token:
+#   ANTIGRAVITY_BRIDGE_BIND=100.x.y.z
+#   ANTIGRAVITY_BRIDGE_PORT=8765
+#   ANTIGRAVITY_BRIDGE_TOKEN=replace-with-random-token
+#   ANTIGRAVITY_INSTANCE_NAME=BlackMamba
+#   ANTIGRAVITY_REMOTE_URL=https://antigravity.google.com/r/your-session
+EnvironmentFile=-%h/.config/antigravity-bridge.env
+ExecStart=/usr/bin/python3 %h/.local/share/antigravity-bridge/bridge_server.py
+Restart=on-failure
+RestartSec=5
+
+# Lightweight user-service hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
