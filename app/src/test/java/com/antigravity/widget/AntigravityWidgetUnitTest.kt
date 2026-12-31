@@ -5,10 +5,14 @@ import com.antigravity.widget.data.BridgeFetchCache
 import com.antigravity.widget.data.BridgeInstanceDto
 import com.antigravity.widget.data.HealthState
 import com.antigravity.widget.data.INSTANCE_ID_ALL
+import com.antigravity.widget.data.INSTANCE_ID_PHONE
 import com.antigravity.widget.data.InstanceConfig
 import com.antigravity.widget.data.InstanceResolver
+import com.antigravity.widget.data.PhoneMonitorSnapshot
 import com.antigravity.widget.data.StoreState
 import com.antigravity.widget.data.TileLaunchTarget
+import com.antigravity.widget.monitor.PhoneNotificationClassifier
+import com.antigravity.widget.monitor.RawNotificationInput
 import com.antigravity.widget.network.BridgeClient
 import com.antigravity.widget.network.BridgeFetchResult
 import kotlinx.coroutines.test.runTest
@@ -93,7 +97,7 @@ class AntigravityWidgetUnitTest {
 
     @Test
     fun `single bridge expands multiple discovered sessions and resolves ALL mode`() {
-        val now = 1_767_117_600_000L // 2026-12-30T18:00:00Z
+        val now = 1_767_117_600_000L
         val cfg = InstanceConfig(
             id = "cfg-1",
             name = "BlackMamba",
@@ -127,7 +131,7 @@ class AntigravityWidgetUnitTest {
 
         val state = StoreState(
             configs = listOf(cfg),
-            settings = AppSettings(),
+            settings = AppSettings(enablePhoneMonitor = false),
             bridgeCache = mapOf(cfg.id to cache)
         )
 
@@ -139,13 +143,12 @@ class AntigravityWidgetUnitTest {
         assertEquals(true, resolved[0].isDefault)
         assertEquals(false, resolved[1].isDefault)
 
-        // Header in ALL mode
-        val allHeader = InstanceResolver.buildHeader(INSTANCE_ID_ALL, resolved)
+        val allHeader = InstanceResolver.buildHeader(INSTANCE_ID_ALL, resolved, state.configs)
         assertEquals("All (2/2)", allHeader.label)
         assertEquals(HealthState.ONLINE, allHeader.health)
         assertEquals(3, allHeader.needsAttentionCount)
+        assertEquals("2 running", allHeader.subtitle)
 
-        // Cycling forward and backward
         assertEquals(
             "cfg-1::daemon",
             InstanceResolver.cycleSelection(INSTANCE_ID_ALL, resolved, +1)
@@ -155,7 +158,6 @@ class AntigravityWidgetUnitTest {
             InstanceResolver.cycleSelection(INSTANCE_ID_ALL, resolved, -1)
         )
 
-        // Needs tile in ALL mode jumps to first instance with needs_attention > 0
         val needsTarget = InstanceResolver.resolveTileLaunch(
             action = InstanceResolver.ACTION_NEEDS,
             storedSelectionId = INSTANCE_ID_ALL,
@@ -167,7 +169,6 @@ class AntigravityWidgetUnitTest {
             needsTarget
         )
 
-        // New tile in ALL mode uses default instance's URL
         val newTarget = InstanceResolver.resolveTileLaunch(
             action = InstanceResolver.ACTION_NEW,
             storedSelectionId = INSTANCE_ID_ALL,
@@ -191,7 +192,7 @@ class AntigravityWidgetUnitTest {
         )
         val staleCache = BridgeFetchCache(
             updatedAt = "",
-            fetchedAtEpochMs = now - (30 * 60_000L), // 30 min old > 20 min threshold
+            fetchedAtEpochMs = now - (30 * 60_000L),
             discoveredInstances = listOf(
                 BridgeInstanceDto(
                     id = "main",
@@ -204,7 +205,7 @@ class AntigravityWidgetUnitTest {
         )
         val state = StoreState(
             configs = listOf(cfg),
-            settings = AppSettings(staleThresholdMinutes = 20),
+            settings = AppSettings(staleThresholdMinutes = 20, enablePhoneMonitor = false),
             bridgeCache = mapOf(cfg.id to staleCache)
         )
 
@@ -246,6 +247,7 @@ class AntigravityWidgetUnitTest {
         )
         val state = StoreState(
             configs = listOf(bridgeCfg, manualCfg),
+            settings = AppSettings(enablePhoneMonitor = false),
             bridgeCache = mapOf(
                 bridgeCfg.id to BridgeFetchCache(
                     fetchedAtEpochMs = now - 5_000L,
@@ -270,5 +272,100 @@ class AntigravityWidgetUnitTest {
         val manualHeader = InstanceResolver.buildHeader("cfg-2", resolved, state.configs)
         assertEquals("No bridge URL", manualHeader.subtitle)
         assertEquals(HealthState.OFFLINE, manualHeader.health)
+    }
+
+    @Test
+    fun `phone notification classifier distinguishes running tasks and needs-attention alerts`() {
+        val inputs = listOf(
+            RawNotificationInput(
+                key = "k1",
+                packageName = "com.google.android.apps.antigravity",
+                title = "Building Android APK",
+                text = "Running gradle assembleDebug…",
+                isOngoing = true,
+                postTimeMs = 2000L
+            ),
+            RawNotificationInput(
+                key = "k2",
+                packageName = "com.google.android.apps.antigravity",
+                title = "Approval required",
+                text = "Antigravity needs your confirmation to deploy",
+                isOngoing = false,
+                postTimeMs = 3000L
+            ),
+            RawNotificationInput(
+                key = "k3",
+                packageName = "com.android.chrome",
+                title = "Antigravity",
+                text = "Agent finished task",
+                isOngoing = false,
+                postTimeMs = 1000L
+            ),
+            RawNotificationInput(
+                key = "k4",
+                packageName = "com.other.chatapp",
+                title = "Hey there",
+                text = "Unrelated message",
+                isOngoing = false,
+                postTimeMs = 4000L
+            )
+        )
+
+        val snapshot = PhoneNotificationClassifier.classify(
+            inputs = inputs,
+            targetPackageName = "com.google.android.apps.antigravity",
+            matchBrowserNotifications = true,
+            permissionGranted = true,
+            listenerConnected = true,
+            nowEpochMs = 5000L
+        )
+
+        assertEquals(1, snapshot.activeRuns)
+        assertEquals(2, snapshot.needsAttention)
+        assertEquals("Approval required", snapshot.latestSummary)
+        assertEquals(3, snapshot.items.size)
+    }
+
+    @Test
+    fun `this phone monitor integrates alongside remote bridges and routes Needs to notification`() {
+        val state = StoreState(
+            configs = listOf(
+                InstanceConfig(
+                    id = "cfg-remote",
+                    name = "BlackMamba",
+                    bridgeUrl = "http://100.64.0.1:8765/status"
+                )
+            ),
+            settings = AppSettings(
+                enablePhoneMonitor = true,
+                phoneInstanceName = "This Phone"
+            ),
+            phoneMonitor = PhoneMonitorSnapshot(
+                permissionGranted = true,
+                listenerConnected = true,
+                activeRuns = 1,
+                needsAttention = 1,
+                latestSummary = "Build widget APK",
+                updatedAtEpochMs = 10_000L
+            )
+        )
+
+        val resolved = InstanceResolver.resolveInstances(state, nowEpochMs = 10_000L)
+        val phoneInst = resolved.first { it.id == INSTANCE_ID_PHONE }
+        assertEquals(HealthState.ONLINE, phoneInst.health)
+        assertEquals(1, phoneInst.activeRuns)
+        assertEquals(1, phoneInst.needsAttention)
+
+        val phoneHeader = InstanceResolver.buildHeader(INSTANCE_ID_PHONE, resolved, state.configs)
+        assertEquals("This Phone", phoneHeader.label)
+        assertEquals("1 running · Build widget APK", phoneHeader.subtitle)
+
+        val needsTarget = InstanceResolver.resolveTileLaunch(
+            action = InstanceResolver.ACTION_NEEDS,
+            storedSelectionId = INSTANCE_ID_PHONE,
+            instances = resolved,
+            settings = state.settings
+        )
+        assertTrue(needsTarget is TileLaunchTarget.OpenPhoneNotificationOrApp)
     }
 }

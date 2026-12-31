@@ -63,6 +63,21 @@ class LaunchRouterActivity : Activity() {
                         )
                     }
 
+                    is TileLaunchTarget.OpenPhoneNotificationOrApp -> {
+                        val launchedNotif = com.antigravity.widget.monitor.AntigravityNotificationListener
+                            .launchMatchedNotification(
+                                snapshot = storeState.phoneMonitor,
+                                preferNeedsAttention = target.preferNeedsAttention
+                            )
+                        if (!launchedNotif) {
+                            LaunchHelper.openAppOrFallback(
+                                context = this@LaunchRouterActivity,
+                                packageName = target.packageName,
+                                fallbackUrl = target.fallbackUrl
+                            )
+                        }
+                    }
+
                     is TileLaunchTarget.OpenPicker -> {
                         val pickerIntent = Intent(
                             this@LaunchRouterActivity,

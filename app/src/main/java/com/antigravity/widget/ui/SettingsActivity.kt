@@ -2,10 +2,12 @@ package com.antigravity.widget.ui
 
 import android.appwidget.AppWidgetManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,10 +17,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,12 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.NetworkCheck
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Visibility
@@ -66,19 +72,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.glance.appwidget.updateAll
+import androidx.lifecycle.lifecycleScope
 import com.antigravity.widget.AntigravityApplication
 import com.antigravity.widget.data.AppSettings
 import com.antigravity.widget.data.BridgeFetchCache
 import com.antigravity.widget.data.HealthState
 import com.antigravity.widget.data.InstanceConfig
 import com.antigravity.widget.data.InstanceResolver
+import com.antigravity.widget.data.PhoneMonitorSnapshot
 import com.antigravity.widget.data.StoreState
+import com.antigravity.widget.monitor.AntigravityNotificationListener
 import com.antigravity.widget.network.BridgeFetchResult
 import com.antigravity.widget.widget.AntigravityPalette
 import com.antigravity.widget.widget.WidgetSelectionStore
@@ -92,9 +101,24 @@ private sealed class TestStatus {
     data class Error(val detail: String) : TestStatus()
 }
 
+private data class InstalledAppEntry(
+    val label: String,
+    val packageName: String
+)
+
 class SettingsActivity : ComponentActivity() {
 
     private var configuringWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch {
+            runCatching {
+                AntigravityNotificationListener.syncNow(applicationContext)
+                WidgetSelectionStore.touchAllWidgets(applicationContext)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -347,6 +371,14 @@ private fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item(key = "section_phone_monitor") {
+                PhoneMonitorCard(
+                    settings = storeState.settings,
+                    snapshot = storeState.phoneMonitor,
+                    onUpdateSettings = onUpdateSettings
+                )
+            }
+
             item(key = "section_instances_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -354,12 +386,12 @@ private fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Instances",
+                        text = "Remote & Bridge Instances",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "${resolvedInstances.size} active target${if (resolvedInstances.size == 1) "" else "s"}",
+                        text = "${resolvedInstances.size} total target${if (resolvedInstances.size == 1) "" else "s"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                     )
@@ -630,10 +662,178 @@ private fun InstanceConfigCard(
 }
 
 @Composable
+private fun PhoneMonitorCard(
+    settings: AppSettings,
+    snapshot: PhoneMonitorSnapshot,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit
+) {
+    val context = LocalContext.current
+    var phoneName by remember(settings.phoneInstanceName) {
+        mutableStateOf(settings.phoneInstanceName)
+    }
+
+    val health = when {
+        !settings.enablePhoneMonitor -> HealthState.OFFLINE
+        snapshot.permissionGranted && snapshot.listenerConnected -> HealthState.ONLINE
+        snapshot.permissionGranted -> HealthState.STALE_OR_ERROR
+        else -> HealthState.OFFLINE
+    }
+
+    val statusText = when {
+        !settings.enablePhoneMonitor -> "Disabled"
+        !snapshot.permissionGranted -> "Notification Access needed to read Antigravity app notifications"
+        !snapshot.listenerConnected -> "Permission granted · connecting listener…"
+        snapshot.activeRuns > 0 || snapshot.needsAttention > 0 ->
+            "Active · ${snapshot.activeRuns} running, ${snapshot.needsAttention} needs attention"
+        else -> "Listening · idle (no active Antigravity notifications)"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(AntigravityPalette.statusDotColor(health))
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "This Phone Monitor",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Switch(
+                    checked = settings.enablePhoneMonitor,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(enablePhoneMonitor = checked) }
+                    }
+                )
+            }
+
+            if (settings.enablePhoneMonitor) {
+                if (!snapshot.permissionGranted) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            AntigravityNotificationListener.openNotificationAccessSettings(context)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Grant Notification Access")
+                    }
+                }
+
+                if (snapshot.items.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    snapshot.items.take(3).forEach { notif ->
+                        val summary = listOf(notif.title, notif.text)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" — ")
+                        if (summary.isNotBlank()) {
+                            val tag = if (notif.needsAttention) "Needs" else "Running"
+                            Text(
+                                text = "• [$tag] $summary",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (notif.needsAttention) {
+                                    AntigravityPalette.StatusStale
+                                } else {
+                                    AntigravityPalette.StatusOnline
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = phoneName,
+                        onValueChange = { phoneName = it },
+                        label = { Text("Phone Instance Label") },
+                        placeholder = { Text(AppSettings.DEFAULT_PHONE_NAME) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    phoneInstanceName = phoneName.trim()
+                                        .ifBlank { AppSettings.DEFAULT_PHONE_NAME }
+                                )
+                            }
+                        }
+                    ) {
+                        Text("Apply")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Also match Chrome / web Antigravity notifications",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.phoneMonitorMatchBrowser,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(phoneMonitorMatchBrowser = checked) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun GlobalDefaultsCard(
     settings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit
 ) {
+    val context = LocalContext.current
     var packageName by remember(settings.antigravityPackageName) {
         mutableStateOf(settings.antigravityPackageName)
     }
@@ -641,6 +841,7 @@ private fun GlobalDefaultsCard(
         mutableStateOf(settings.fallbackWebUrl)
     }
     var savedBanner by remember { mutableStateOf(false) }
+    var showAppPicker by remember { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -692,6 +893,17 @@ private fun GlobalDefaultsCard(
                 },
                 label = { Text("Antigravity App Package Name") },
                 placeholder = { Text(AppSettings.DEFAULT_ANTIGRAVITY_PACKAGE) },
+                trailingIcon = {
+                    IconButton(onClick = { showAppPicker = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Apps,
+                            contentDescription = "Pick installed app"
+                        )
+                    }
+                },
+                supportingText = {
+                    Text("Used by the App tile and This Phone notification monitor")
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -724,7 +936,15 @@ private fun GlobalDefaultsCard(
                         color = AntigravityPalette.StatusOnline
                     )
                 } else {
-                    Spacer(modifier = Modifier.width(1.dp))
+                    TextButton(onClick = { showAppPicker = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Apps,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pick App")
+                    }
                 }
 
                 FilledTonalButton(
@@ -744,6 +964,114 @@ private fun GlobalDefaultsCard(
             }
         }
     }
+
+    if (showAppPicker) {
+        val installedApps = remember {
+            val pm = context.packageManager
+            val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = runCatching {
+                pm.queryIntentActivities(query, PackageManager.MATCH_ALL)
+            }.getOrDefault(emptyList())
+
+            resolved
+                .mapNotNull { info ->
+                    val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                    val label = info.loadLabel(pm)?.toString().orEmpty().ifBlank { pkg }
+                    InstalledAppEntry(label = label, packageName = pkg)
+                }
+                .distinctBy { it.packageName }
+                .sortedWith(
+                    compareByDescending<InstalledAppEntry> {
+                        it.label.contains("antigravity", ignoreCase = true) ||
+                            it.packageName.contains("antigravity", ignoreCase = true)
+                    }.thenBy { it.label.lowercase() }
+                )
+        }
+
+        InstalledAppPickerDialog(
+            apps = installedApps,
+            onDismiss = { showAppPicker = false },
+            onSelect = { entry ->
+                packageName = entry.packageName
+                showAppPicker = false
+                onUpdateSettings { it.copy(antigravityPackageName = entry.packageName) }
+                savedBanner = true
+            }
+        )
+    }
+}
+
+@Composable
+private fun InstalledAppPickerDialog(
+    apps: List<InstalledAppEntry>,
+    onDismiss: () -> Unit,
+    onSelect: (InstalledAppEntry) -> Unit
+) {
+    var filter by remember { mutableStateOf("") }
+    val filtered = remember(apps, filter) {
+        val q = filter.trim()
+        if (q.isEmpty()) apps
+        else apps.filter {
+            it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Pick Antigravity App", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    label = { Text("Search apps") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(filtered, key = { it.packageName }) { appEntry ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(appEntry) }
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = appEntry.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = appEntry.packageName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }
 
 @Composable

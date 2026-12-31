@@ -3,9 +3,9 @@ package com.antigravity.widget.data
 import java.time.Instant
 
 /**
- * Pure domain resolver that merges configured endpoints with bridge-discovered sessions,
- * computes health states (online / stale / offline), handles per-widget cycling, and resolves
- * deep-link targets for widget action tiles.
+ * Pure domain resolver that merges configured endpoints, bridge-discovered sessions,
+ * and the optional local Phone Notification Monitor ("This Phone"), computes health
+ * states, handles per-widget cycling, and resolves deep-link targets for action tiles.
  */
 object InstanceResolver {
 
@@ -125,6 +125,47 @@ object InstanceResolver {
             }
         }
 
+        if (state.settings.enablePhoneMonitor) {
+            val phone = state.phoneMonitor
+            val phoneHealth = when {
+                phone.permissionGranted && phone.listenerConnected -> HealthState.ONLINE
+                phone.permissionGranted -> HealthState.STALE_OR_ERROR
+                else -> HealthState.OFFLINE
+            }
+            val phoneDetail = when {
+                !phone.permissionGranted -> "Grant notif access"
+                !phone.listenerConnected -> "Reconnecting…"
+                phone.activeRuns > 0 && phone.latestSummary.isNotBlank() ->
+                    "${phone.activeRuns} running · ${phone.latestSummary}"
+                phone.activeRuns > 0 -> "${phone.activeRuns} running"
+                phone.needsAttention > 0 && phone.latestSummary.isNotBlank() ->
+                    "${phone.needsAttention} needs · ${phone.latestSummary}"
+                phone.needsAttention > 0 -> "${phone.needsAttention} needs you"
+                else -> "Idle"
+            }
+
+            resolved += ResolvedInstance(
+                id = INSTANCE_ID_PHONE,
+                sourceConfigId = INSTANCE_ID_PHONE,
+                name = state.settings.phoneInstanceName.trim()
+                    .ifBlank { AppSettings.DEFAULT_PHONE_NAME },
+                health = phoneHealth,
+                online = phoneHealth == HealthState.ONLINE,
+                activeRuns = if (phoneHealth == HealthState.ONLINE) phone.activeRuns.coerceAtLeast(0) else 0,
+                needsAttention = if (phoneHealth == HealthState.ONLINE) phone.needsAttention.coerceAtLeast(0) else 0,
+                newRunUrl = "",
+                needsYouUrl = "",
+                remoteUrl = "",
+                quotaRemainingPct = null,
+                isDefault = state.configs.none { it.isDefault } && resolved.isEmpty(),
+                isDiscovered = false,
+                isPhoneLocal = true,
+                statusDetail = phoneDetail,
+                lastUpdatedEpochMs = phone.updatedAtEpochMs,
+                lastError = if (!phone.permissionGranted) "Notification access not granted" else null
+            )
+        }
+
         return resolved
     }
 
@@ -149,11 +190,6 @@ object InstanceResolver {
         return runCatching { Instant.parse(raw.trim()).toEpochMilli() }.getOrNull()
     }
 
-    /**
-     * Resolves a stored per-widget selection ID against the current list of instances.
-     * Supports "ALL", exact composite ID match, or parent config ID match when a bridge
-     * transitions from manual placeholder to discovered instances.
-     */
     fun normalizeSelection(
         storedSelectionId: String?,
         instances: List<ResolvedInstance>
@@ -166,18 +202,12 @@ object InstanceResolver {
         if (storedSelectionId == INSTANCE_ID_ALL) return INSTANCE_ID_ALL
         if (instances.any { it.id == storedSelectionId }) return storedSelectionId
 
-        // If the widget previously pointed to a config.id before bridge discovery expanded it,
-        // seamlessly attach to the first discovered session from that config.
         val byConfig = instances.firstOrNull { it.sourceConfigId == storedSelectionId }
         if (byConfig != null) return byConfig.id
 
         return INSTANCE_ID_ALL
     }
 
-    /**
-     * Builds the ordered cycle ring: [ALL (when >1 instances), inst0, inst1, ...].
-     * When only 0 or 1 instance exists, cycling stays clean without redundant hops.
-     */
     fun buildCycleOrder(instances: List<ResolvedInstance>): List<String> {
         if (instances.isEmpty()) return listOf(INSTANCE_ID_ALL)
         if (instances.size == 1) return listOf(instances.first().id)
@@ -234,19 +264,25 @@ object InstanceResolver {
             val hasStale = instances.any { it.health == HealthState.STALE_OR_ERROR }
             val totalActive = instances.sumOf { it.activeRuns }
             val totalNeeds = instances.sumOf { it.needsAttention }
-            val anyBridge = configs.any { it.bridgeUrl.isNotBlank() } ||
-                instances.any { it.isDiscovered || it.lastError != null }
+            val anyLiveSource = configs.any { it.bridgeUrl.isNotBlank() } ||
+                instances.any { it.isDiscovered || it.isPhoneLocal || it.lastError != null }
             val health = when {
                 onlineCount > 0 && !hasStale -> HealthState.ONLINE
                 hasStale -> HealthState.STALE_OR_ERROR
                 else -> HealthState.OFFLINE
             }
-            val firstError = instances.firstNotNullOfOrNull { it.lastError?.takeIf { e -> e.isNotBlank() } }
+            val firstError = instances
+                .filterNot { it.isPhoneLocal }
+                .firstNotNullOfOrNull { it.lastError?.takeIf { e -> e.isNotBlank() } }
+            val phoneNeedsPerm = instances.firstOrNull { it.isPhoneLocal && it.health == HealthState.OFFLINE }
             val subtitle = when {
                 totalActive > 0 -> "$totalActive running"
+                totalNeeds > 0 -> "$totalNeeds needs you"
                 hasStale && firstError != null -> compactError(firstError)
                 hasStale -> "Stale"
-                !anyBridge -> "No bridge URL"
+                onlineCount > 0 -> "Idle"
+                phoneNeedsPerm != null && configs.none { it.bridgeUrl.isNotBlank() } -> "Grant notif access"
+                !anyLiveSource -> "No bridge URL"
                 else -> null
             }
             return HeaderPresentation(
@@ -256,12 +292,25 @@ object InstanceResolver {
                 activeRunsCount = totalActive,
                 needsAttentionCount = totalNeeds,
                 isAllMode = true,
-                hasBridge = anyBridge,
+                hasBridge = anyLiveSource,
                 activeInstance = null
             )
         }
 
         val active = instances.first { it.id == normalized }
+        if (active.isPhoneLocal) {
+            return HeaderPresentation(
+                label = active.name,
+                subtitle = active.statusDetail,
+                health = active.health,
+                activeRunsCount = active.activeRuns,
+                needsAttentionCount = active.needsAttention,
+                isAllMode = false,
+                hasBridge = true,
+                activeInstance = active
+            )
+        }
+
         val cfgHasBridge = configsById[active.sourceConfigId]?.bridgeUrl?.isNotBlank()
             ?: (active.isDiscovered || active.lastError != null)
 
@@ -313,12 +362,13 @@ object InstanceResolver {
         instances: List<ResolvedInstance>,
         settings: AppSettings
     ): TileLaunchTarget {
+        val pkg = settings.antigravityPackageName.trim()
         val fallbackUrl = settings.fallbackWebUrl.trim()
             .ifBlank { AppSettings.DEFAULT_FALLBACK_URL }
 
         if (action == ACTION_APP) {
             return TileLaunchTarget.OpenAppOrUrl(
-                packageName = settings.antigravityPackageName.trim(),
+                packageName = pkg,
                 fallbackUrl = fallbackUrl
             )
         }
@@ -334,15 +384,19 @@ object InstanceResolver {
             ACTION_NEW -> {
                 if (normalized == INSTANCE_ID_ALL) {
                     val targetUrl = defaultInstance?.newRunUrl?.takeIf { it.isNotBlank() }
-                    if (targetUrl != null) {
-                        TileLaunchTarget.OpenUrl(targetUrl)
-                    } else {
-                        TileLaunchTarget.OpenPicker(postAction = ACTION_NEW)
+                    when {
+                        targetUrl != null -> TileLaunchTarget.OpenUrl(targetUrl)
+                        defaultInstance?.isPhoneLocal == true -> TileLaunchTarget.OpenAppOrUrl(pkg, fallbackUrl)
+                        else -> TileLaunchTarget.OpenPicker(postAction = ACTION_NEW)
                     }
                 } else {
                     val active = instances.firstOrNull { it.id == normalized }
-                    val url = active?.newRunUrl?.takeIf { it.isNotBlank() } ?: fallbackUrl
-                    TileLaunchTarget.OpenUrl(url)
+                    if (active?.isPhoneLocal == true) {
+                        TileLaunchTarget.OpenAppOrUrl(pkg, fallbackUrl)
+                    } else {
+                        val url = active?.newRunUrl?.takeIf { it.isNotBlank() } ?: fallbackUrl
+                        TileLaunchTarget.OpenUrl(url)
+                    }
                 }
             }
 
@@ -350,32 +404,30 @@ object InstanceResolver {
                 if (normalized == INSTANCE_ID_ALL) {
                     val attentionInstance = instances.firstOrNull { it.needsAttention > 0 }
                     val chosen = attentionInstance ?: defaultInstance
-                    val url = chosen?.needsYouUrl?.takeIf { it.isNotBlank() }
                     when {
-                        url != null -> TileLaunchTarget.OpenUrl(url)
-                        else -> TileLaunchTarget.OpenAppOrUrl(
-                            packageName = settings.antigravityPackageName.trim(),
-                            fallbackUrl = fallbackUrl
+                        chosen?.isPhoneLocal == true -> TileLaunchTarget.OpenPhoneNotificationOrApp(
+                            packageName = pkg,
+                            fallbackUrl = fallbackUrl,
+                            preferNeedsAttention = true
                         )
+                        chosen?.needsYouUrl?.isNotBlank() == true -> TileLaunchTarget.OpenUrl(chosen.needsYouUrl)
+                        else -> TileLaunchTarget.OpenAppOrUrl(pkg, fallbackUrl)
                     }
                 } else {
                     val active = instances.firstOrNull { it.id == normalized }
-                    val url = active?.needsYouUrl?.takeIf { it.isNotBlank() }
-                    if (url != null) {
-                        TileLaunchTarget.OpenUrl(url)
-                    } else {
-                        TileLaunchTarget.OpenAppOrUrl(
-                            packageName = settings.antigravityPackageName.trim(),
-                            fallbackUrl = fallbackUrl
+                    when {
+                        active?.isPhoneLocal == true -> TileLaunchTarget.OpenPhoneNotificationOrApp(
+                            packageName = pkg,
+                            fallbackUrl = fallbackUrl,
+                            preferNeedsAttention = true
                         )
+                        active?.needsYouUrl?.isNotBlank() == true -> TileLaunchTarget.OpenUrl(active.needsYouUrl)
+                        else -> TileLaunchTarget.OpenAppOrUrl(pkg, fallbackUrl)
                     }
                 }
             }
 
-            else -> TileLaunchTarget.OpenAppOrUrl(
-                packageName = settings.antigravityPackageName.trim(),
-                fallbackUrl = fallbackUrl
-            )
+            else -> TileLaunchTarget.OpenAppOrUrl(pkg, fallbackUrl)
         }
     }
 }

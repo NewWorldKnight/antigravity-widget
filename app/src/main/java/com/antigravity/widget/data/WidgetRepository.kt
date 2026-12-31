@@ -53,11 +53,22 @@ class WidgetRepository(
             runCatching { json.decodeFromString<Map<String, BridgeFetchCache>>(raw) }.getOrNull()
         } ?: emptyMap()
 
+        val phoneMonitor = prefs[KEY_PHONE_MONITOR_JSON]?.let { raw ->
+            runCatching { json.decodeFromString<PhoneMonitorSnapshot>(raw) }.getOrNull()
+        } ?: PhoneMonitorSnapshot()
+
         return StoreState(
             configs = configs,
             settings = settings,
-            bridgeCache = cache
+            bridgeCache = cache,
+            phoneMonitor = phoneMonitor
         )
+    }
+
+    suspend fun updatePhoneMonitor(snapshot: PhoneMonitorSnapshot) {
+        dataStore.edit { prefs ->
+            prefs[KEY_PHONE_MONITOR_JSON] = json.encodeToString(snapshot)
+        }
     }
 
     suspend fun upsertInstance(config: InstanceConfig) {
@@ -123,11 +134,15 @@ class WidgetRepository(
     }
 
     /**
-     * Fetches status from all configured bridge endpoints concurrently and caches the result.
-     * On failure, preserves the previously discovered instances while recording lastError
-     * so widgets degrade gracefully to Stale/Amber without losing deep-link targets.
+     * Fetches status from all configured bridge endpoints concurrently and caches the result,
+     * and also syncs the local phone NotificationListenerService snapshot.
+     * On bridge failure, preserves previously discovered instances while recording lastError.
      */
     suspend fun refreshAllBridges(): StoreState {
+        runCatching {
+            com.antigravity.widget.monitor.AntigravityNotificationListener.syncNow(context)
+        }
+
         val snapshot = getState()
         val configsWithBridge = snapshot.configs.filter { it.bridgeUrl.isNotBlank() }
         if (configsWithBridge.isEmpty()) return snapshot
@@ -184,5 +199,6 @@ class WidgetRepository(
         private val KEY_INSTANCES_JSON = stringPreferencesKey("instances_json")
         private val KEY_SETTINGS_JSON = stringPreferencesKey("settings_json")
         private val KEY_BRIDGE_CACHE_JSON = stringPreferencesKey("bridge_cache_json")
+        private val KEY_PHONE_MONITOR_JSON = stringPreferencesKey("phone_monitor_json")
     }
 }

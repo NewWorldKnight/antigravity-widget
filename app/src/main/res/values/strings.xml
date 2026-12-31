@@ -10,4 +10,5 @@
     <string name="cd_next_instance">Next instance</string>
     <string name="cd_refresh">Refresh status</string>
     <string name="cd_pick_instance">Select instance</string>
+    <string name="notification_listener_label">Antigravity Phone Monitor</string>
 </resources>

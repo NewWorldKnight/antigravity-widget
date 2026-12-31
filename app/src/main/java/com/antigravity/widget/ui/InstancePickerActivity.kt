@@ -98,6 +98,7 @@ class InstancePickerActivity : ComponentActivity() {
             AntigravityAppTheme(forceDarkTheme = storeState.settings.forceDarkTheme) {
                 InstancePickerSheet(
                     instances = resolved,
+                    storeState = storeState,
                     selectedId = effectiveSelected,
                     isRefreshing = isRefreshing,
                     postAction = postAction,
@@ -114,9 +115,17 @@ class InstancePickerActivity : ComponentActivity() {
 
                             if (postAction == InstanceResolver.ACTION_NEW && chosenId != INSTANCE_ID_ALL) {
                                 val target = resolved.firstOrNull { it.id == chosenId }
-                                val url = target?.newRunUrl?.takeIf { it.isNotBlank() }
-                                    ?: storeState.settings.fallbackWebUrl
-                                LaunchHelper.openUrl(this@InstancePickerActivity, url)
+                                if (target?.isPhoneLocal == true) {
+                                    LaunchHelper.openAppOrFallback(
+                                        context = this@InstancePickerActivity,
+                                        packageName = storeState.settings.antigravityPackageName,
+                                        fallbackUrl = storeState.settings.fallbackWebUrl
+                                    )
+                                } else {
+                                    val url = target?.newRunUrl?.takeIf { it.isNotBlank() }
+                                        ?: storeState.settings.fallbackWebUrl
+                                    LaunchHelper.openUrl(this@InstancePickerActivity, url)
+                                }
                             }
                             finishSafely()
                         }
@@ -132,6 +141,23 @@ class InstancePickerActivity : ComponentActivity() {
                                 isRefreshing = false
                             }
                         }
+                    },
+                    onGrantNotifAccess = {
+                        com.antigravity.widget.monitor.AntigravityNotificationListener
+                            .openNotificationAccessSettings(this@InstancePickerActivity)
+                        finishSafely()
+                    },
+                    onOpenPhoneNotification = {
+                        val opened = com.antigravity.widget.monitor.AntigravityNotificationListener
+                            .launchMatchedNotification(storeState.phoneMonitor, preferNeedsAttention = true)
+                        if (!opened) {
+                            LaunchHelper.openAppOrFallback(
+                                context = this@InstancePickerActivity,
+                                packageName = storeState.settings.antigravityPackageName,
+                                fallbackUrl = storeState.settings.fallbackWebUrl
+                            )
+                        }
+                        finishSafely()
                     },
                     onOpenSettings = {
                         startActivity(
@@ -163,11 +189,14 @@ class InstancePickerActivity : ComponentActivity() {
 @Composable
 private fun InstancePickerSheet(
     instances: List<ResolvedInstance>,
+    storeState: StoreState,
     selectedId: String,
     isRefreshing: Boolean,
     postAction: String?,
     onSelect: (String) -> Unit,
     onRefresh: () -> Unit,
+    onGrantNotifAccess: () -> Unit,
+    onOpenPhoneNotification: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -233,6 +262,39 @@ private fun InstancePickerSheet(
                 }
             }
 
+            if (storeState.settings.enablePhoneMonitor && !storeState.phoneMonitor.permissionGranted) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Monitor Antigravity on this phone",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Grant Notification Access to see local runs & alerts",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                        TextButton(onClick = onGrantNotifAccess) {
+                            Text("Grant")
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
             if (instances.isEmpty()) {
@@ -252,7 +314,7 @@ private fun InstancePickerSheet(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Add a bridge endpoint or deep-link instance in Settings to start switching.",
+                            text = "Add a bridge endpoint or enable This Phone Monitor in Settings to start switching.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                         )
@@ -293,22 +355,26 @@ private fun InstancePickerSheet(
                     }
 
                     items(instances, key = { it.id }) { instance ->
-                        val parts = buildList {
-                            when (instance.health) {
-                                HealthState.ONLINE -> add("Online")
-                                HealthState.STALE_OR_ERROR -> add(
-                                    instance.lastError?.take(36)?.let { "Stale: $it" } ?: "Stale"
-                                )
-                                HealthState.OFFLINE -> add("Offline")
-                            }
-                            if (instance.activeRuns > 0) {
-                                add("${instance.activeRuns} active")
-                            }
-                            instance.quotaRemainingPct?.let { pct ->
-                                add("$pct% quota")
-                            }
-                            if (instance.isDefault) {
-                                add("Default")
+                        val parts = if (instance.isPhoneLocal) {
+                            listOfNotNull(instance.statusDetail)
+                        } else {
+                            buildList {
+                                when (instance.health) {
+                                    HealthState.ONLINE -> add("Online")
+                                    HealthState.STALE_OR_ERROR -> add(
+                                        instance.lastError?.take(36)?.let { "Stale: $it" } ?: "Stale"
+                                    )
+                                    HealthState.OFFLINE -> add("Offline")
+                                }
+                                if (instance.activeRuns > 0) {
+                                    add("${instance.activeRuns} active")
+                                }
+                                instance.quotaRemainingPct?.let { pct ->
+                                    add("$pct% quota")
+                                }
+                                if (instance.isDefault) {
+                                    add("Default")
+                                }
                             }
                         }
 
@@ -320,6 +386,41 @@ private fun InstancePickerSheet(
                             isSelected = selectedId == instance.id,
                             onClick = { onSelect(instance.id) }
                         )
+                    }
+
+                    if (storeState.phoneMonitor.items.isNotEmpty()) {
+                        item(key = "phone_live_notifications") {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onOpenPhoneNotification)
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Text(
+                                        text = "Active on this phone",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AntigravityPalette.StatusOnline
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    storeState.phoneMonitor.items.take(3).forEach { notif ->
+                                        val line = listOf(notif.title, notif.text)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" — ")
+                                        if (line.isNotBlank()) {
+                                            Text(
+                                                text = "• $line",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
