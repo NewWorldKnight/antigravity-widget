@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="slate_surface_container">#262936</color>
-    <color name="plum_secondary_container">#4A3F5F</color>
-    <color name="slate_surface_container_high">#383C4B</color>
+    <color name="slate_surface_container">#292F42</color>
+    <color name="plum_secondary_container">#503E65</color>
+    <color name="slate_surface_container_high">#3F4659</color>
     <color name="foreground_on_surface">#E6E1E5</color>
     <color name="status_online">#81C995</color>
     <color name="status_stale">#FDD663</color>

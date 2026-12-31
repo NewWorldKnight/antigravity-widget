@@ -102,11 +102,11 @@ class AntigravityWidget : GlanceAppWidget() {
                         header = header,
                         isRefreshing = isRefreshing,
                         outerBg = GlanceTheme.colors.widgetBackground,
-                        pillBg = GlanceTheme.colors.secondaryContainer,
-                        tileBg = GlanceTheme.colors.surfaceVariant,
-                        pillFg = GlanceTheme.colors.onSecondaryContainer,
-                        pillMutedFg = GlanceTheme.colors.onSecondaryContainer,
-                        tileFg = GlanceTheme.colors.onSurface
+                        pillBg = GlanceTheme.colors.tertiaryContainer,
+                        tileBg = GlanceTheme.colors.secondaryContainer,
+                        pillFg = GlanceTheme.colors.onTertiaryContainer,
+                        pillMutedFg = GlanceTheme.colors.onTertiaryContainer,
+                        tileFg = GlanceTheme.colors.onSecondaryContainer
                     )
                 }
             } else {

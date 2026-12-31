@@ -6,18 +6,18 @@ import androidx.glance.material3.ColorProviders
 import com.antigravity.widget.data.HealthState
 
 object AntigravityPalette {
-    val OuterContainerDark = Color(0xFF262936)
-    val TopPillDark = Color(0xFF4A3F5F)
-    val ActionTileDark = Color(0xFF383C4B)
+    val OuterContainerDark = Color(0xFF292F42)
+    val TopPillDark = Color(0xFF503E65)
+    val ActionTileDark = Color(0xFF3F4659)
     val ForegroundDark = Color(0xFFE6E1E5)
-    val MutedForegroundDark = Color(0xFFB8B4C2)
+    val MutedForegroundDark = Color(0xFFC4BCD2)
 
     val StatusOnline = Color(0xFF81C995)
     val StatusStale = Color(0xFFFDD663)
     val StatusOffline = Color(0xFF9AA0A6)
 
     val AttentionBadgeBg = Color(0xFFFDD663)
-    val AttentionBadgeFg = Color(0xFF262936)
+    val AttentionBadgeFg = Color(0xFF292F42)
 
     val DarkColorScheme = darkColorScheme(
         primary = Color(0xFFD0BCFF),
@@ -26,10 +26,12 @@ object AntigravityPalette {
         onPrimaryContainer = ForegroundDark,
         secondary = Color(0xFFCCC2DC),
         onSecondary = Color(0xFF332D41),
-        secondaryContainer = TopPillDark,
+        secondaryContainer = ActionTileDark,
         onSecondaryContainer = ForegroundDark,
         tertiary = StatusOnline,
         onTertiary = OuterContainerDark,
+        tertiaryContainer = TopPillDark,
+        onTertiaryContainer = ForegroundDark,
         background = OuterContainerDark,
         onBackground = ForegroundDark,
         surface = OuterContainerDark,
@@ -38,9 +40,9 @@ object AntigravityPalette {
         onSurfaceVariant = ForegroundDark,
         surfaceContainer = OuterContainerDark,
         surfaceContainerHigh = ActionTileDark,
-        surfaceContainerHighest = Color(0xFF45495C),
-        outline = Color(0xFF565A6E),
-        outlineVariant = Color(0xFF3E4254)
+        surfaceContainerHighest = Color(0xFF4B5268),
+        outline = Color(0xFF586078),
+        outlineVariant = Color(0xFF40475C)
     )
 
     val DarkGlanceColorProviders = ColorProviders(
