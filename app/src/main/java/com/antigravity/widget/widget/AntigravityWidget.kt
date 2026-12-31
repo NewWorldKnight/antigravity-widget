@@ -158,14 +158,14 @@ private fun AntigravityWidgetContent(
             .cornerRadius(34.dp)
             .padding(12.dp)
     ) {
-        // Top row: full-width stadium pill aligned with Gemini's top pill height
+        // Top row: full-width stadium pill aligned with Gemini's exact 62dp top pill height
         Row(
             modifier = GlanceModifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(62.dp)
                 .background(pillBg)
                 .cornerRadius(999.dp)
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Previous instance chevron
@@ -317,7 +317,7 @@ private fun AntigravityWidgetContent(
             }
         }
 
-        Spacer(modifier = GlanceModifier.height(10.dp))
+        Spacer(modifier = GlanceModifier.height(12.dp))
 
         // Bottom row: 3 equal-width rounded action tiles
         Row(
